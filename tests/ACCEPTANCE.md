@@ -1,0 +1,13 @@
+# Obavezni integracijski testovi (na testnoj kopiji)
+
+Nijedan od ovih testova nije izvršen na stvarnom Supabase projektu u ovom razgovoru.
+
+1. Admin: provjeri da svi postojeći artikli i cijene ostaju, reset = 0 količine na dvije lokacije, istorija prazna. Provjeri 04_VERIFY_READ_ONLY.sql: svi direktni pristupi osjetljivim podacima i legacy RPC-ovi false, mont_read true. Provjeri da admin ostaje prijavljen.
+2. Radnica: pokušaj direktnog `supabase.from('products').select('purchase_price')`, `stock_levels.update(...)`, `suppliers.select('*')`, `rpc('adjust_stock',...)`, `rpc('mont_move',...)`: svi moraju biti odbijeni. Pregled JSON-a `mont_read` i radničkog prikaza: nema nabavnih cijena, troška, marže, drugih istorija, plata, admin audita. Neaktivni nalog mora biti odbijen i s ranijom sesijom.
+3. Početni popis: šank i magacin (npr. 48 Coca-Cola i 100 magacin). Prije odobrenja nema promjene; poslije oba popisa `ready=true`. Kontrolni popis 46 na portalu 48 = -2, vrijednost manjka vidljiva samo adminu. Nakon novog prijema robe stari neodobreni popis mora biti odbijen pri primjeni.
+4. Prva smjena 5 Coca-Cola, druga dnevni izvještaj 12 = druga 7, šank 36, magacin 100. Dodatna potrošnja 2 i magacin 3 = šank 34, magacin 97. Dvostruki klik / dvije paralelne sesije = jedna smjena, bez dvostrukog skidanja. Druga bez prve mora biti odbijena. Smjena druge radnice ili nepravilno raspoređena smjena mora biti odbijena.
+5. Nakon nove nabavke raniji memorisani završni lager ne smije se promijeniti. Zahtjev za korekciju, admin odobri, promijeni prvu sa 5 na 6, druga 7 na 6; ukupni fiskalni promet ostaje 12, šank se ne mijenja ako nema izmjene dodatne potrošnje. Provjeri originalne verzije u auditu. Korekcija druge nakon odobrenja mijenja samo razliku. Neodobrena korekcija odbijena. Provjeri negativna stanja kao upozorenja i fizički popis.
+6. Fotografije sa nekoliko telefona: provjeri 19 kodova, 315,70 KM iz poslanog izvještaja, datum, upozorenja, ručni unos, čitljivost, privatni bucket, drugi radnik ne može otvoriti tuđu sliku. Testiraj lošu fotografiju i duplikat šifre. Manualno provjeri svaki red prije knjiženja.
+7. Raspored: svaka vidi samo svoj raspored, promjenu nakon osvježavanja, nema izmjene. Dnevnice Elvira i Ivona: isplata iz kase umanjuje dug za taj period; Ajla mjesečni obračun. Testiraj isplatu drugoj radnici, kartice, trošak iz kase, gotovinu, korekciju i odvojene izvještaje.
+8. Admin: prijem robe na šank ne mijenja magacin, obrnuto takođe; cijena artikla promijenjena ne utiče na već proknjiženu smjenu bez korekcije. CSV export i PDF štampa; test mobilnog dizajna Safari/Chrome i dodavanja na početni ekran.
+9. Provjera restore procedure i rollback aplikacije. Tek poslije uspjeha odobriti produkciju.

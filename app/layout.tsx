@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Mont Kafeterija Lager",
+  title: "MONT Management 2.0",
+  manifest: "/manifest.webmanifest",
   description: "Interna aplikacija za lager, potrošnju i finansijske izvještaje Mont kafeterije",
 };
 
