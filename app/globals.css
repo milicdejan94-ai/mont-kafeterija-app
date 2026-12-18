@@ -9,3 +9,10 @@ input, select, textarea { outline: none; }
 
 /* Ručni unos fiskalnih stavki, bez horizontalnog skrolanja na telefonu. */
 .manual-fiscal-list{display:grid;gap:9px;margin:12px 0}.manual-fiscal-row{display:grid;grid-template-columns:minmax(180px,2.4fr) minmax(85px,.7fr) minmax(115px,1fr) auto;align-items:end;gap:9px;border:1px solid var(--border);border-radius:8px;padding:10px}.manual-fiscal-row .field{min-width:0}.manual-fiscal-row input,.manual-fiscal-row select{width:100%}@media(max-width:650px){.manual-fiscal-row{grid-template-columns:1fr 1fr}.manual-fiscal-row>.field:first-child{grid-column:1/-1}.manual-fiscal-row>.btn{grid-column:1/-1;justify-self:end}}
+
+/* MONT 2.1 – financial navigation and totals */
+.fin-tabs{display:flex;flex-wrap:wrap;gap:8px}.fin-nav .field{flex:0 1 220px}
+.fin-total td{font-weight:700;background:#f6f5f2;border-top:1px solid #dedbd5}
+.fin-tabs button{max-width:100%;white-space:normal;text-align:left}
+@media(max-width:650px){.fin-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.fin-nav .field{flex:1}.fin-tabs button{min-width:0}}
+@media print{.fin-nav{display:none!important}}
