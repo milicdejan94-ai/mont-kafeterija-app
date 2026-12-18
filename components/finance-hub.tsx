@@ -2,7 +2,8 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {supabase} from '@/lib/supabaseClient';
 import {scaled} from '@/lib/coffee';
-import {accounts,accountName,array,cents,monthEnd,localDay,pnl,ledger,cashflow,balancesAt,depositPeriod,invoices,revisionVersion,type Row,type Account,type CashLine} from '@/lib/finance';
+import {accounts,accountName,array,cents,monthEnd,localDay,pnl,ledger,cashflow,balancesAt,depositPeriod,invoices,revisionVersion,activePayments,countVersion,inventoryNet,type Row,type Account,type CashLine} from '@/lib/finance';
+import {PayrollOverview} from './payroll-shared';
 
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Sarajevo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const money=(n:number)=> (n/100).toLocaleString('bs-BA',{minimumFractionDigits:2,maximumFractionDigits:2})+' KM';
@@ -37,7 +38,7 @@ export default function FinanceHub({data,onChanged}:{data:Row;onChanged:()=>Prom
   try{
    const id=pending.current?.action===action?pending.current.id:crypto.randomUUID();
    pending.current={action,id};
-   const {error:e}=await supabase.rpc(action.startsWith('correct_')?'mont_fin_correct':'mont_fin_action',{action,data:{...payload,id}});
+   const {error:e}=action.startsWith('payroll_')&&action!=='payroll_override'?await supabase.rpc('mont_payroll_action',{action:action.slice(8),data:payload}):await supabase.rpc(action.startsWith('correct_')?'mont_fin_correct':'mont_fin_action',{action,data:{...payload,id}});
    if(e)throw e;
    pending.current=null;setNotice('Sačuvano.');await reload();await onChanged();return true;
   }catch(e:any){setError(e?.message||'Greška. Osvježite i provjerite istoriju prije ponovnog unosa.');return false;}
@@ -60,23 +61,24 @@ export default function FinanceHub({data,onChanged}:{data:Row;onChanged:()=>Prom
 }
 
 function Profit({data,fin,month,act,busy}:{data:Row;fin:Row;month:string;act:Act;busy:boolean}){
- const report=pnl(data,fin,month),{col,total,wages,products}=report;
- const [worker,setWorker]=useState(''),[amount,setAmount]=useState(''),[why,setWhy]=useState('');
+ const report=pnl(data,fin,month),{col,total,products}=report;
+ const controlCounts=array(data.counts).filter(c=>c.kind==='control'&&c.status==='applied'&&localDay(c.applied_at).startsWith(month));
  const reportRows=[['Promet','revenue',1],['Nabavna vrijednost prodate robe','sold',-1],['Interna potrošnja – nabavni trošak','internal',-1],['Manjak / višak sa kontrolnih popisa','inventory',-1],['Operativni troškovi','expense',-1],['Obračunate plate i dnevnice','payroll',-1],['Rezultat prije poreza','result',1]] as const;
  const expenseGroups:Record<string,number>={};for(const e of array(data.expenses).filter(e=>String(e.day).startsWith(month)))expenseGroups[e.category||'Ostalo']=(expenseGroups[e.category||'Ostalo']||0)+cents(e.amount);
  return <>
   <Panel title="Mjesečni bilans uspjeha (P&L)" subtitle="Interni upravljački izvještaj u KM. Nabavke se vrednuju u punom iznosu plaćenom dobavljaču, uključujući PDV; promet u punom naplaćenom iznosu, bez obračuna izlaznog PDV-a. Zajednički troškovi nisu proizvoljno raspodijeljeni.">
    <div className="metrics"><Metric label="Ukupan promet" value={money(total.revenue)}/><Metric label="Bruto rezultat nakon robe i interne potrošnje" value={money(total.revenue-total.sold-total.internal)}/><Metric label="Rezultat prije poreza" value={<span className={total.result<0?'danger':'positive'}>{money(total.result)}</span>}/><Metric label="Marža rezultata" value={total.revenue?((total.result/total.revenue)*100).toFixed(1)+'%':'—'}/></div>
    {(!report.earliest||report.earliest>month+'-01')&&<p className="muted">Evidencija prometa ne pokriva cijeli odabrani mjesec. Izvještaj nije kompletan za aktivnosti prije početka evidencije.</p>}
+   {report.excludedCounts>0&&<p className="muted">Početno usklađivanje isključeno iz rezultata: {money(report.excludedInventory)} neto razlike ({report.excludedCounts} popisa).</p>}
    {report.openCorrections>0&&<p className="danger">{report.openCorrections} evidentiranih smjena čeka korekciju; rezultati su privremeni.</p>}
    <Grid headers={['Stavka','Šank','Magacin','Zajedničko','Ukupno']}>{reportRows.map(([label,key,sign])=><tr key={key} className={key==='result'?'fin-total':''}><td>{label}</td>{(['bar','storage','shared'] as const).map(loc=><td key={loc}>{money(col[loc][key]*sign)}</td>)}<td>{money(total[key]*sign)}</td></tr>)}</Grid>
    <div className="toolbar"><Btn secondary onClick={()=>exportCsv('MONT-PnL-'+month,['Stavka','Šank KM','Magacin KM','Zajedničko KM','Ukupno KM'],reportRows.map(([name,key,sign])=>[name,col.bar[key]*sign/100,col.storage[key]*sign/100,col.shared[key]*sign/100,total[key]*sign/100]))}>Excel CSV</Btn><Btn secondary onClick={()=>window.print()}>Štampaj / PDF</Btn></div>
   </Panel>
   <Panel title="Troškovi po kategoriji"><Grid headers={['Kategorija','Iznos']}>{Object.entries(expenseGroups).sort((a,b)=>b[1]-a[1]).map(([k,v])=><tr key={k}><td>{k}</td><td>{money(v)}</td></tr>)}</Grid>{!Object.keys(expenseGroups).length&&<p className="empty">Nema evidentiranih operativnih troškova u mjesecu.</p>}</Panel>
-  <Panel title="Obračun plata" subtitle="Dnevnica se računa po odrađenoj smjeni, mjesečna plata kao puni dogovoreni iznos od prvog evidentiranog mjeseca. Isplaćeno se gleda za obračunski mjesec, bez obzira na datum isplate. Stope prije migracije su procjena po tada trenutnoj postavci; možeš unijeti korekciju za mjesec.">
-   <Grid headers={['Radnica','Smjene','Obračunato','Isplaćeno','Preostalo']}>{wages.map(w=><tr key={w.id}><td>{w.name}{w.override?' · korigovano':''}{w.missing?' · nedostaje stopa':''}</td><td>{w.shifts}</td><td>{money(w.earned)}</td><td>{money(w.paid)}</td><td className={w.due>0?'danger':''}>{money(w.due)}</td></tr>)}</Grid>
-   <div className="toolbar"><Field label="Korekcija obračuna radnice"><select value={worker} onChange={e=>setWorker(e.target.value)}><option value="">Odaberi radnicu</option>{wages.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></Field><Field label="Ukupan obračun za ovaj mjesec (KM)"><input inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)}/></Field><Field label="Razlog"><input value={why} onChange={e=>setWhy(e.target.value)}/></Field>
-   <Btn secondary disabled={busy||!worker||numeric(amount)===null||Number(numeric(amount))<0||why.trim().length<3} onClick={async()=>{if(await act('payroll_override',{worker,month,amount:numeric(amount),note:why})){setAmount('');setWhy('');}}}>Sačuvaj obračun</Btn></div>
+  <PayrollOverview key={month} data={data} fin={fin} month={month} act={act} busy={busy}/>
+  <Panel title="Finansijska namjena kontrolnih popisa" subtitle="Ako je stari kontrolni popis služio samo početnom usklađivanju, označi ga ovdje. Izvještaj više neće tretirati njegov višak ili manjak kao rezultat poslovanja. Količine i istorija lagera se ne mijenjaju.">
+   <Grid headers={['Datum odobrenja','Lager','Artikala','Neto višak / manjak','Namjena','']}>{controlCounts.map(c=><tr key={c.id}><td>{dateName(localDay(c.applied_at))}</td><td>{accountName(c.location)}</td><td>{array(c.rows).length}</td><td>{money(inventoryNet(c))}</td><td>{c.pnl_treatment==='initial'?'Početno usklađivanje (izvan P&L-a)':'Redovni kontrolni popis'}{c.pnl_reason&&<small className="block muted">{c.pnl_reason}</small>}</td><td><Btn secondary disabled={busy} onClick={async()=>{const treatment=c.pnl_treatment==='initial'?'control':'initial';const reason=prompt(treatment==='initial'?'Razlog: zašto je popis početno usklađivanje?':'Razlog vraćanja u redovni popis:');if(!reason||reason.trim().length<3||reason.trim().length>500)return;if(confirm('Promijeniti namjenu samo ovog popisa? Lager ostaje netaknut.'))await act('payroll_classify_count',{id:c.id,treatment,reason:reason.trim(),expected_version:countVersion(c)});}}>{c.pnl_treatment==='initial'?'Vrati u P&L':'Označi početno usklađivanje'}</Btn></td></tr>)}</Grid>
+   {!controlCounts.length&&<p className="empty">Nema odobrenih kontrolnih popisa u mjesecu.</p>}
   </Panel>
   <Panel title="Rezultat po artiklu" subtitle="Promet minus trošak prodatih i interno potrošenih količina. Ostali troškovi i plate nisu uključeni u rezultat artikla.">
    <Grid headers={['Artikal','Lager','Prodato','Promet','Nabavni trošak','Interna potrošnja','Razlika']}>{products.map((p,i)=><tr key={i}><td>{p.name}</td><td>{accountName(p.location)}</td><td>{p.qty.toLocaleString('bs-BA',{maximumFractionDigits:3})}</td><td>{money(p.revenue)}</td><td>{money(p.cost)}</td><td>{money(p.internal)}</td><td className={p.profit<0?'danger':'positive'}>{money(p.profit)}</td></tr>)}</Grid>
@@ -208,7 +210,7 @@ function Deposits({opening,lines,fin,from,to,act,busy}:{opening:Row|null;lines:C
 function PayoutSource({p,act,busy}:{p:Row;act:Act;busy:boolean}){
  const [src,setSrc]=useState(p.cash_source||'');
  useEffect(()=>{setSrc(p.cash_source||'');},[p.cash_source]);
- return <div className="toolbar"><Source value={src} onChange={setSrc}/><Btn secondary disabled={busy||!src||src===p.cash_source} onClick={()=>void act('payment_source',{target_id:p.id,source:src})}>Sačuvaj izvor</Btn></div>;
+ return <div className="toolbar"><Source value={src} onChange={setSrc}/><Btn secondary disabled={busy||!src||src===p.cash_source} onClick={()=>{const reason=p.cash_source?prompt('Razlog izmjene izvora isplate:'):'Potvrda izvora isplate';if(reason&&reason.trim().length>=3&&reason.trim().length<=500)void act('payroll_source',{id:p.id,source:src,expected_version:revisionVersion(p),reason:reason.trim()});}}>Sačuvaj izvor</Btn></div>;
 }
 function ExpenseSource({e,act,busy}:{e:Row;act:Act;busy:boolean}){
  const [src,setSrc]=useState(e.cash_source||''),[status,setStatus]=useState(e.payment_status==='unpaid'?'unpaid':'paid'),[day,setDay]=useState(e.paid_day||e.day);
@@ -219,7 +221,7 @@ function ExpenseSource({e,act,busy}:{e:Row;act:Act;busy:boolean}){
 }
 function Payments({data,month,act,busy}:{data:Row;month:string;act:Act;busy:boolean}){
  const [day,setDay]=useState(today()),[category,setCategory]=useState('Režije'),[amount,setAmount]=useState(''),[loc,setLoc]=useState('shared'),[status,setStatus]=useState('paid'),[source,setSource]=useState(''),[paidDay,setPaidDay]=useState(today()),[note,setNote]=useState('');
- const pay=array(data.payments),expenses=array(data.expenses),name=(id:string)=>array(data.workers).find(w=>w.id===id)?.full_name||'Radnica';
+ const pay=activePayments(data),expenses=array(data.expenses),name=(id:string)=>array(data.workers).find(w=>w.id===id)?.full_name||'Radnica';
  const pendingPay=pay.filter(p=>!p.cash_source),pendingExp=expenses.filter(e=>!e.payment_status||e.payment_status==='unclassified');
  const visiblePay=pay.filter(p=>String(p.day).startsWith(month)||!p.cash_source);
  const visibleExp=expenses.filter(e=>String(e.day).startsWith(month)||String(e.paid_day||'').startsWith(month)||!e.payment_status||e.payment_status==='unclassified'||e.payment_status==='unpaid');
@@ -228,7 +230,7 @@ function Payments({data,month,act,busy}:{data:Row;month:string;act:Act;busy:bool
   <Panel title="Usklađivanje izvora isplata" subtitle="Isplate evidentirane u smjenama već postoje u evidenciji plata. Samo im dodijeli izvor novca – nemoj ih unositi ponovo.">
    <div className="metrics"><Metric label="Isplate radnica bez izvora" value={money(pendingPay.reduce((s,p)=>s+cents(p.amount),0))}/><Metric label="Troškovi bez potvrđenog izvora" value={money(pendingExp.reduce((s,e)=>s+cents(e.amount),0))}/></div>
    <p className="muted">Neraspoređene stavke iz svih mjeseci ostaju vidljive. Kod odobrene korekcije smjene postojeće isplate mogu biti ponovo kreirane, tada je potrebno potvrditi izvor.</p>
-   <Grid headers={['Datum isplate','Za mjesec','Radnica','Iznos','Trenutni izvor','Dodijeli izvor']}>{visiblePay.map(p=><tr key={p.id}><td>{dateName(p.day)}</td><td>{p.period}</td><td>{name(p.worker)}</td><td>{money(cents(p.amount))}</td><td className={!p.cash_source?'danger':''}>{accountName(p.cash_source||'unknown')}</td><td><PayoutSource p={p} act={act} busy={busy}/></td></tr>)}</Grid>
+   <Grid headers={['Datum isplate','Za mjesec','Radnica','Iznos','Trenutni izvor','Dodijeli izvor']}>{visiblePay.map(p=><tr key={p.id}><td>{dateName(p.day)}</td><td>{Array.isArray(p.shift_allocations)?'Po smjenama / avans':p.period}</td><td>{name(p.worker)}</td><td>{money(cents(p.amount))}</td><td className={!p.cash_source?'danger':''}>{accountName(p.cash_source||'unknown')}</td><td><PayoutSource p={p} act={act} busy={busy}/></td></tr>)}</Grid>
    {!visiblePay.length&&<p className="empty">Nema isplata.</p>}
    <p className="muted">Novu isplatu upiši u Radnice i plate, gdje biraš izvor i stvarni datum isplate.</p>
   </Panel>

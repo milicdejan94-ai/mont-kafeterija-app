@@ -13,19 +13,63 @@ export const localDay=(value:unknown)=>{if(!value)return '';const s=String(value
 const source=(x:unknown):Endpoint=>['bar','storage','bank','owner'].includes(String(x))?x as Endpoint:'unknown';
 const known=(x:Endpoint):x is Account=>x==='bar'||x==='storage'||x==='bank';
 
+export const activePayments=(data:Row)=>array(data.payments).filter(p=>!p.voided_at);
+export const rateAt=(fin:Row,worker:string,day:string)=>array(fin.rates).filter(r=>r.worker===worker&&r.effective_day<=day).sort((a,b)=>String(b.effective_day).localeCompare(String(a.effective_day)))[0];
+export const shiftKey=(day:string,shift:string)=>day+'/'+shift;
+export const countVersion=(row:Row)=>String(row.pnl_updated_at||row.applied_at||row.created_at||'');
+export const inventoryNet=(row:Row)=>cents(array(row.rows).reduce((sum,r)=>sum+Number(r.difference||0)*Number(r.unit_cost||0),0));
+export type PaySlot={key:string;day:string;shift:string;worker:string;worked:boolean;rate:number;allocated:number};
+export type AllocationInfo={applied:number;reserved:number;free:number;invalid:number};
+// Actual shift takes priority over the plan. If reassigned or a rate changes,
+// credit stays with the original recipient, and surplus becomes unallocated.
+export function paymentCoverage(data:Row,fin:Row,worker:string,excludeId?:string){
+ const slots=new Map<string,PaySlot>();
+ const rows=new Map<string,Row>();
+ for(const s of array(data.schedule))rows.set(shiftKey(s.day,s.shift),{...s,worked:false});
+ for(const s of array(data.shifts))rows.set(shiftKey(s.day,s.shift),{...s,worked:true});
+ for(const [key,s] of rows){
+  if(s.worker!==worker||!['first','second'].includes(s.shift))continue;
+  const r=rateAt(fin,worker,s.day);
+  if(r?.mode==='daily')slots.set(key,{key,day:s.day,shift:s.shift,worker,worked:s.worked,rate:cents(r.rate),allocated:0});
+ }
+ const payments=activePayments(data).filter(p=>p.worker===worker&&p.id!==excludeId);
+ const byPayment:Record<string,AllocationInfo>={};
+ let free=0,reserved=0,invalid=0;
+ for(const p of [...payments].sort((a,b)=>String(a.created_at||a.day).localeCompare(String(b.created_at||b.day))||String(a.id).localeCompare(String(b.id)))){
+  if(!Array.isArray(p.shift_allocations))continue;
+  let left=cents(p.amount),applied=0,planned=0,invalidAmount=0;
+  for(const a of array(p.shift_allocations)){
+   const requested=Math.max(0,Math.min(left,cents(a.amount))),slot=slots.get(shiftKey(a.day,a.shift));
+   const covered=slot?Math.max(0,Math.min(requested,slot.rate-slot.allocated)):0;
+   if(slot)slot.allocated+=covered;
+   if(slot?.worked)applied+=covered;else planned+=covered;
+   invalidAmount+=requested-covered;
+   left-=covered;
+  }
+  byPayment[p.id]={applied,reserved:planned,free:left,invalid:Math.min(left,invalidAmount)};
+  free+=left;reserved+=planned;invalid+=Math.min(left,invalidAmount);
+ }
+ return {slots:[...slots.values()].sort((a,b)=>a.key.localeCompare(b.key)),byPayment,free,reserved,invalid};
+}
+
 export function payroll(data:Row,fin:Row,month:string) {
- const shifts=array(data.shifts).filter(s=>String(s.day).startsWith(month)),rates=array(fin.rates),end=monthEnd(month);
+ const shifts=array(data.shifts).filter(s=>String(s.day).startsWith(month)),end=monthEnd(month);
  const workers=array(data.workers).filter(w=>w.role==='bartender');
  const firstRecordedMonth=array(data.shifts).map(s=>String(s.day).slice(0,7)).sort()[0]||String(fin.opening?.start_day||'').slice(0,7);
- const at=(id:string,day:string)=>rates.filter(r=>r.worker===id&&r.effective_day<=day).sort((a,b)=>String(b.effective_day).localeCompare(String(a.effective_day)))[0];
  return workers.map(w=>{
-  const worked=shifts.filter(s=>s.worker===w.id),latest=at(w.id,end),override=array(fin.payroll_overrides).find(r=>r.worker===w.id&&String(r.month).startsWith(month));
+  const worked=shifts.filter(s=>s.worker===w.id),latest=rateAt(fin,w.id,end),override=array(fin.payroll_overrides).find(r=>r.worker===w.id&&String(r.month).startsWith(month));
   let earned=0;
   if(latest?.mode==='monthly'&&(w.active||worked.length>0)&&(worked.length>0||!!firstRecordedMonth&&month>=firstRecordedMonth))earned=cents(latest.rate);
-  else earned=worked.reduce((s,x)=>{const r=at(w.id,x.day);return s+(r?.mode==='daily'?cents(r.rate):0);},0);
+  else earned=worked.reduce((s,x)=>{const r=rateAt(fin,w.id,x.day);return s+(r?.mode==='daily'?cents(r.rate):0);},0);
   if(override)earned=cents(override.amount);
-  const paid=array(data.payments).filter(p=>p.worker===w.id&&p.period===month).reduce((s,p)=>s+cents(p.amount),0);
-  return {id:w.id,name:w.full_name,shifts:worked.length,earned,paid,due:earned-paid,mode:latest?.mode||'',override:!!override,rate:latest?.rate,missing:!latest&&worked.length>0};
+  const pay=activePayments(data).filter(p=>p.worker===w.id);
+  const coverage=paymentCoverage(data,fin,w.id);
+  const legacyPaid=pay.filter(p=>p.period===month&&!Array.isArray(p.shift_allocations)).reduce((s,p)=>s+cents(p.amount),0);
+  const applied=coverage.slots.filter(s=>s.worked&&s.day.startsWith(month)).reduce((s,p)=>s+p.allocated,0);
+  const paid=legacyPaid+applied;
+  const paidCash=pay.filter(p=>String(p.day).startsWith(month)).reduce((s,p)=>s+cents(p.amount),0);
+  return {id:w.id,name:w.full_name,shifts:worked.length,earned,paid,due:earned-paid,mode:latest?.mode||'',override:!!override,rate:latest?.rate,missing:!latest&&worked.length>0,
+   legacyPaid,applied,paidCash,unallocated:coverage.free,reserved:coverage.reserved,invalid:coverage.invalid,periodAdvance:Math.max(0,paid-earned),dueAfterFree:Math.max(0,earned-paid-coverage.free)};
  });
 }
 type PnlLocation='bar'|'storage'|'shared';
@@ -54,17 +98,19 @@ export function pnl(data:Row,fin:Row,month:string) {
   const loc=e.location==='bar'||e.location==='storage'?e.location as PnlLocation:'shared';col[loc].expense+=cents(e.amount);
  }
  // Inventory shortages increase cost; surpluses decrease it. Opening counts are not profit.
- for(const c of array(data.counts).filter(c=>c.kind==='control'&&c.status==='applied'&&localDay(c.applied_at).startsWith(month))){
+ for(const c of array(data.counts).filter(c=>c.kind==='control'&&c.pnl_treatment!=='initial'&&c.status==='applied'&&localDay(c.applied_at).startsWith(month))){
   const loc=c.location==='storage'?'storage':'bar';
-  col[loc].inventory+=cents(-array(c.rows).reduce((s,r)=>s+Number(r.difference||0)*Number(r.unit_cost||0),0));
+  col[loc].inventory-=inventoryNet(c);
  }
+ const excludedCounts=array(data.counts).filter(c=>c.kind==='control'&&c.pnl_treatment==='initial'&&c.status==='applied'&&localDay(c.applied_at).startsWith(month));
+ const excludedInventory=excludedCounts.reduce((s,c)=>s+inventoryNet(c),0);
  const wages=payroll(data,fin,month);
  col.shared.payroll=wages.reduce((s,r)=>s+r.earned,0);
  for(const c of Object.values(col))c.result=c.revenue-c.sold-c.internal-c.expense-c.inventory-c.payroll;
  const total=blank();
  for(const c of Object.values(col))for(const k of Object.keys(total) as (keyof PnlColumn)[])total[k]+=c[k];
  const products=Object.values(productGroups).map(r=>({...r,cost:cents(r.cost),internal:cents(r.internal),profit:r.revenue-cents(r.cost)-cents(r.internal)})).sort((a,b)=>b.profit-a.profit);
- return {col,total,wages,products,shifts:shifts.length,card,earliest:array(data.shifts).map(s=>String(s.day)).sort()[0]||'',openCorrections:shifts.filter(s=>s.status!=='closed').length};
+ return {col,total,wages,products,excludedInventory,excludedCounts:excludedCounts.length,shifts:shifts.length,card,earliest:array(data.shifts).map(s=>String(s.day)).sort()[0]||'',openCorrections:shifts.filter(s=>s.status!=='closed').length};
 }
 export function invoices(data:Row,fin:Row) {
  const paid=array(fin.vendor_payments).filter(p=>!p.voided_at);
@@ -89,7 +135,7 @@ export function ledger(data:Row,fin:Row):CashLine[] {
    add(s.id+'cs',s.day,'card_exception','Kartični promet — provjeriti',Math.min(card-b,Math.max(0,cents(s.warehouse_revenue))),'storage','unknown');
   }
  }
- for(const p of array(data.payments))add(p.id,p.day,'payroll','Isplata radnice',cents(p.amount),source(p.cash_source),null);
+ for(const p of activePayments(data))add(p.id,p.day,'payroll','Isplata radnice',cents(p.amount),source(p.cash_source),null);
  for(const e of array(data.expenses)){
   if(e.payment_status==='unpaid')continue;
   add(e.id,e.paid_day||e.day,'expense',String(e.category||'Trošak'),cents(e.amount),e.payment_status==='paid'?source(e.cash_source):'unknown',null);
