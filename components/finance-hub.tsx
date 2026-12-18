@@ -2,7 +2,7 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {supabase} from '@/lib/supabaseClient';
 import {scaled} from '@/lib/coffee';
-import {accounts,accountName,array,cents,monthEnd,localDay,pnl,ledger,cashflow,balancesAt,depositPeriod,invoices,type Row,type Account,type CashLine} from '@/lib/finance';
+import {accounts,accountName,array,cents,monthEnd,localDay,pnl,ledger,cashflow,balancesAt,depositPeriod,invoices,revisionVersion,type Row,type Account,type CashLine} from '@/lib/finance';
 
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Sarajevo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const money=(n:number)=> (n/100).toLocaleString('bs-BA',{minimumFractionDigits:2,maximumFractionDigits:2})+' KM';
@@ -37,7 +37,7 @@ export default function FinanceHub({data,onChanged}:{data:Row;onChanged:()=>Prom
   try{
    const id=pending.current?.action===action?pending.current.id:crypto.randomUUID();
    pending.current={action,id};
-   const {error:e}=await supabase.rpc('mont_fin_action',{action,data:{...payload,id}});
+   const {error:e}=await supabase.rpc(action.startsWith('correct_')?'mont_fin_correct':'mont_fin_action',{action,data:{...payload,id}});
    if(e)throw e;
    pending.current=null;setNotice('Sačuvano.');await reload();await onChanged();return true;
   }catch(e:any){setError(e?.message||'Greška. Osvježite i provjerite istoriju prije ponovnog unosa.');return false;}
@@ -89,8 +89,57 @@ function Opening({act,busy}:{act:Act;busy:boolean}){
  const good=normalDay(day)&&numeric(bar)!==null&&numeric(storage)!==null&&numeric(bank)!==null&&Number(numeric(bar))>=0&&Number(numeric(storage))>=0;
  return <Panel title="Početno stanje novca" subtitle="Unesi stvarno stanje gotovine šanka, magacina i banke na POČETKU odabranog dana. Promet i isplate od toga dana nadalje ulaze u obračun. Ako unosiš stanje nakon današnjeg prometa, koristi početak sljedećeg dana kada dođe. Ne unosi pazar iz ranijih dana dvaput.">
   <div className="formgrid"><Field label="Datum početka evidencije"><input type="date" max={today()} value={day} onChange={e=>setDay(e.target.value)}/></Field>{[[bar,setBar,'Šank'],[storage,setStorage,'Magacin'],[bank,setBank,'Banka']].map(([v,set,l])=><Field label={String(l)+' (KM)'} key={String(l)}><input inputMode="decimal" value={String(v)} onChange={e=>(set as (x:string)=>void)(e.target.value)}/></Field>)}</div>
-  <div className="toolbar"><Btn disabled={busy||!good} onClick={()=>{if(confirm('Potvrditi stvarno početno stanje novca? Kasnije korekcije evidentiraju se posebno.'))void act('opening',{day,bar:numeric(bar),storage:numeric(storage),bank:numeric(bank)});}}>Potvrdi početno stanje</Btn></div>
+  <div className="toolbar"><Btn disabled={busy||!good} onClick={()=>{if(confirm('Potvrditi stvarno početno stanje novca?'))void act('opening',{day,bar:numeric(bar),storage:numeric(storage),bank:numeric(bank)});}}>Potvrdi početno stanje</Btn></div>
  </Panel>;
+}
+function OpeningEditor({opening,act,busy}:{opening:Row;act:Act;busy:boolean}){
+ const [editing,setEditing]=useState(false),[day,setDay]=useState(String(opening.start_day)),[bar,setBar]=useState(String(opening.bar)),[storage,setStorage]=useState(String(opening.storage)),[bank,setBank]=useState(String(opening.bank)),[reason,setReason]=useState('');
+ const reset=()=>{setEditing(false);setDay(String(opening.start_day));setBar(String(opening.bar));setStorage(String(opening.storage));setBank(String(opening.bank));setReason('');};
+ const changed=day!==opening.start_day||cents(numeric(bar))!==cents(opening.bar)||cents(numeric(storage))!==cents(opening.storage)||cents(numeric(bank))!==cents(opening.bank);
+ const good=normalDay(day)&&day>='2000-01-01'&&numeric(bar)!==null&&numeric(storage)!==null&&numeric(bank)!==null&&Number(numeric(bar))>=0&&Number(numeric(storage))>=0&&reason.trim().length>=3&&changed;
+ return <Panel title="Početno stanje novca" subtitle={'Stanje na početku '+dateName(opening.start_day)+' · prije prometa i isplata tog dana.'}>
+  <div className="metrics">{accounts.map(a=><Metric key={a} label={accountName(a)} value={money(cents(opening[a]))}/>)}</div>
+  {opening.correction_reason&&<p className="muted">Posljednja korekcija: {opening.correction_reason}</p>}
+  {!editing?<div className="toolbar"><Btn secondary disabled={busy} onClick={()=>setEditing(true)}>Uredi početno stanje</Btn></div>:<>
+   <div className="formgrid">
+    <Field label="Datum početka"><input type="date" min="2000-01-01" max={today()} value={day} onChange={e=>setDay(e.target.value)}/></Field>
+    <Field label="Šank (KM)"><input inputMode="decimal" value={bar} onChange={e=>setBar(e.target.value)}/></Field>
+    <Field label="Magacin (KM)"><input inputMode="decimal" value={storage} onChange={e=>setStorage(e.target.value)}/></Field>
+    <Field label="Banka (KM)"><input inputMode="decimal" value={bank} onChange={e=>setBank(e.target.value)}/></Field>
+    <Field label="Razlog izmjene"><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} placeholder="Npr. pogrešno upisano stanje"/></Field>
+   </div>
+   <p className="muted">Korekcija ponovo obračunava salda i očekivana stanja. Ne stvara uplatu, isplatu niti promet. Original ostaje u Istoriji izmjena.</p>
+   {day!==opening.start_day&&<p className="danger">Promjena datuma uključuje ili isključuje novčana kretanja iz početnog obračuna. Ranije kontrole ostaju sačuvane, ali kontrole prije novog datuma nemaju očekivano stanje.</p>}
+   <div className="toolbar"><Btn disabled={busy||!good} onClick={async()=>{if(!confirm(day!==opening.start_day?'Promijeniti početni datum i iznose? Salda će se preračunati od novog datuma.':'Sačuvati ispravku početnog stanja? Salda će se preračunati.'))return;if(await act('correct_opening',{day,bar:numeric(bar),storage:numeric(storage),bank:numeric(bank),reason:reason.trim(),expected_version:revisionVersion(opening)}))reset();}}>Sačuvaj izmjene</Btn><Btn secondary disabled={busy} onClick={reset}>Odustani</Btn></div>
+  </>}
+ </Panel>;
+}
+
+function CashCountRow({count,opening,lines,act,busy}:{count:Row;opening:Row;lines:CashLine[];act:Act;busy:boolean}){
+ const [editing,setEditing]=useState(false),[day,setDay]=useState(String(count.day)),[account,setAccount]=useState(String(count.account)),[actual,setActual]=useState(String(count.actual)),[note,setNote]=useState(String(count.note||'')),[reason,setReason]=useState('');
+ const reset=()=>{setEditing(false);setDay(String(count.day));setAccount(String(count.account));setActual(String(count.actual));setNote(String(count.note||''));setReason('');};
+ const voided=!!count.voided_at;
+ const expected=voided?undefined:balancesAt(lines,opening,count.day)?.[count.account as Account],diff=expected===undefined?null:cents(count.actual)-expected;
+ const preview=balancesAt(lines,opening,day)?.[account as Account];
+ const changed=day!==count.day||account!==count.account||cents(numeric(actual))!==cents(count.actual)||note!==(count.note||'');
+ const valid=normalDay(day)&&day>=opening.start_day&&accounts.includes(account as Account)&&numeric(actual)!==null&&(account==='bank'||Number(numeric(actual))>=0)&&reason.trim().length>=3&&changed;
+ return <>
+  <tr><td>{dateName(count.day)}</td><td>{accountName(count.account)}</td><td>{expected===undefined?'—':money(expected)}</td><td>{money(cents(count.actual))}</td><td className={diff===null?'muted':diff===0?'positive':'danger'}>{diff===null?'—':money(diff)}</td>
+   <td>{voided?'Stornirano: '+count.void_reason:count.correction_reason?'Korigovano: '+count.correction_reason:'Aktivno'}{count.note&&<div className="muted">{count.note}</div>}</td>
+   <td>{!voided&&<div className="toolbar"><Btn secondary disabled={busy||editing} onClick={()=>setEditing(true)}>Uredi</Btn><Btn secondary disabled={busy||editing} onClick={async()=>{const why=prompt('Razlog storniranja kontrole (3–500 znakova):');if(!why||why.trim().length<3||why.trim().length>500)return;if(confirm('Stornirati ovu kontrolu? Original ostaje sačuvan, a stanje novca se ne mijenja.'))await act('correct_void_count',{target_id:count.id,reason:why.trim(),expected_version:revisionVersion(count)});}}>Storniraj</Btn></div>}</td>
+  </tr>
+  {editing&&!voided&&<tr><td colSpan={7}>
+   <div className="formgrid">
+    <Field label="Datum stanja (kraj dana)"><input type="date" min={opening.start_day} max={today()} value={day} onChange={e=>setDay(e.target.value)}/></Field>
+    <Field label="Račun"><select value={account} onChange={e=>setAccount(e.target.value)}>{accounts.map(a=><option key={a} value={a}>{accountName(a)}</option>)}</select></Field>
+    <Field label="Stvarno stanje (KM)"><input inputMode="decimal" value={actual} onChange={e=>setActual(e.target.value)}/></Field>
+    <Field label="Napomena"><input maxLength={500} value={note} onChange={e=>setNote(e.target.value)}/></Field>
+    <Field label="Razlog izmjene"><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+   </div>
+   <p className="muted">Očekivano: {preview===undefined?'—':money(preview)} · Nova razlika: {preview===undefined||numeric(actual)===null?'—':money(cents(numeric(actual))-preview)}</p>
+   <div className="toolbar"><Btn disabled={busy||!valid} onClick={async()=>{if(await act('correct_count',{target_id:count.id,day,account,actual:numeric(actual),note,reason:reason.trim(),expected_version:revisionVersion(count)}))reset();}}>Sačuvaj izmjene</Btn><Btn secondary disabled={busy} onClick={reset}>Odustani</Btn></div>
+  </td></tr>}
+ </>;
 }
 function Cash({opening,lines,fin,from,to,act,busy}:{opening:Row|null;lines:CashLine[];fin:Row;from:string;to:string;act:Act;busy:boolean}){
  const [kind,setKind]=useState('transfer'),[day,setDay]=useState(today()),[src,setSrc]=useState(''),[dst,setDst]=useState(''),[amount,setAmount]=useState(''),[note,setNote]=useState('');
@@ -100,6 +149,7 @@ function Cash({opening,lines,fin,from,to,act,busy}:{opening:Row|null;lines:CashL
  const needsSrc=['transfer','owner_out','cash_short'].includes(kind),needsDst=['transfer','owner_in','cash_over'].includes(kind);
  const valid=normalDay(day)&&day>=opening.start_day&&positive(amount)&&(!needsSrc||!!src)&&(!needsDst||!!dst)&&(kind!=='transfer'||src!==dst&&!(src!=='bank'&&dst==='bank'))&&(kind==='transfer'||note.trim().length>=3);
  return <>
+  <OpeningEditor key={revisionVersion(opening)} opening={opening} act={act} busy={busy}/>
   <Panel title="Stanje novca" subtitle={'Početak evidencije: '+dateName(opening.start_day)+' · ovo su obračunska stanja, poredi ih sa stvarnim novcem i bankovnim izvodom.'}>
    <div className="metrics">{accounts.map(a=><Metric key={a} label={accountName(a)+' · sada'} value={<span className={(now?.[a]??0)<0?'danger':''}>{now?money(now[a]):'—'}</span>}/>)}</div>
    {currentUnresolved>0&&<div className="alert">Neraspoređene isplate ili kartični promet od početnog stanja: {money(currentUnresolved)}. Stanja po računima su privremena dok se stavke ne usklade u Plate i troškovi ili ispravkom smjene.</div>}
@@ -115,7 +165,9 @@ function Cash({opening,lines,fin,from,to,act,busy}:{opening:Row|null;lines:CashL
   </Panel>
   <Panel title="Kontrola stvarnog stanja novca" subtitle="Uporedi očekivano stanje sa stvarnim stanjem na kraju izabranog dana. Brojanje samo evidentira razliku, ne mijenja novčani tok.">
    <div className="formgrid"><Field label="Datum stanja (kraj dana)"><input type="date" max={today()} min={opening.start_day} value={countDay} onChange={e=>setCountDay(e.target.value)}/></Field><Field label="Račun"><select value={countAcc} onChange={e=>setCountAcc(e.target.value)}>{accounts.map(a=><option key={a} value={a}>{accountName(a)}</option>)}</select></Field><Field label="Stvarno stanje (KM)"><input inputMode="decimal" value={actual} onChange={e=>setActual(e.target.value)}/></Field><Field label="Napomena"><input value={countNote} onChange={e=>setCountNote(e.target.value)}/></Field></div><div className="toolbar"><span>Očekivano: {expected===undefined?'—':money(expected)} · Razlika: {expected===undefined||numeric(actual)===null?'—':money(cents(numeric(actual))-expected)}</span><Btn disabled={busy||expected===undefined||!normalDay(countDay)||numeric(actual)===null||(countAcc!=='bank'&&Number(numeric(actual))<0)} onClick={async()=>{if(await act('count',{day:countDay,account:countAcc,actual:numeric(actual),note:countNote})){setActual('');setCountNote('');}}}>Sačuvaj kontrolu</Btn></div>
-   <Grid headers={['Datum','Račun','Očekivano','Stvarno','Razlika']}>{array(fin.counts).filter(c=>c.day>=from&&c.day<=to).map(c=>{const b=balancesAt(lines,opening,c.day)?.[c.account as Account];const diff=b===undefined?null:cents(c.actual)-b;return <tr key={c.id}><td>{dateName(c.day)}</td><td>{accountName(c.account)}</td><td>{b===undefined?'—':money(b)}</td><td>{money(cents(c.actual))}</td><td className={diff===0?'positive':'danger'}>{diff===null?'—':money(diff)}</td></tr>;})}</Grid>
+   <Grid headers={['Datum','Račun','Očekivano','Stvarno','Razlika','Status / napomena','Akcije']}>{array(fin.counts).filter(c=>c.day>=from&&c.day<=to).map(c=><CashCountRow key={c.id+'-'+revisionVersion(c)} count={c} opening={opening} lines={lines} act={act} busy={busy}/>)}</Grid>
+   {!array(fin.counts).some(c=>c.day>=from&&c.day<=to)&&<p className="empty">Nema kontrola u odabranom mjesecu.</p>}
+   <p className="muted">Stornirane kontrole ostaju vidljive radi istorije; ne učestvuju u prikazu razlike.</p>
   </Panel>
   <Panel title="Istorija novčanog toka"><div className="toolbar"><Btn secondary onClick={()=>exportCsv('MONT-cashflow-'+from.slice(0,7),['Datum','Vrsta','Izvor','Odredište','KM','Opis'],[...f.selected].reverse().map(l=>[l.day,typeNames[l.kind]||l.kind,accountName(l.from),accountName(l.to),l.amount/100,l.label]))}>Excel CSV</Btn><Btn secondary onClick={()=>window.print()}>Štampaj / PDF</Btn></div><Grid headers={['Datum','Vrsta','Od','Na','Iznos','Opis']}>{[...f.selected].reverse().map(l=><tr key={l.id}><td>{dateName(l.day)}</td><td>{typeNames[l.kind]||l.kind}</td><td>{accountName(l.from)}</td><td>{accountName(l.to)}</td><td>{money(l.amount)}</td><td>{l.label}</td></tr>)}</Grid>
    <h3>Ručna kretanja – korekcija</h3><Grid headers={['Datum','Vrsta','Iznos','Status','']}>{array(fin.entries).filter(e=>e.day>=from&&e.day<=to).map(e=><tr key={e.id}><td>{dateName(e.day)}</td><td>{typeNames[e.kind]||e.kind}</td><td>{money(cents(e.amount))}</td><td>{e.voided_at?'Stornirano: '+e.void_reason:'Aktivno'}</td><td>{!e.voided_at&&<Btn secondary disabled={busy} onClick={()=>{const n=prompt('Razlog storniranja (najmanje 3 znaka):');if(n&&n.trim().length>=3)void act('void_entry',{target_id:e.id,note:n});}}>Storniraj</Btn>}</td></tr>)}</Grid>

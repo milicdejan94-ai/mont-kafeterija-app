@@ -1,4 +1,6 @@
 export type Row=Record<string,any>;
+// Preserve the exact server timestamp (including sub-millisecond precision).
+export const revisionVersion=(row:Row)=>String(row.updated_at||row.created_at||'');
 export type Account='bar'|'storage'|'bank';
 export type Endpoint=Account|'owner'|'unknown'|null;
 export type CashLine={id:string;day:string;kind:string;label:string;amount:number;from:Endpoint;to:Endpoint;period_from?:string;period_to?:string};

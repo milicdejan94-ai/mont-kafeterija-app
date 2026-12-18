@@ -33,3 +33,12 @@ Jedan patch **preko grane mont-manual-v2 nakon sortiranja lagera (9cbdd8f)**. Ne
 
 ## QA
 Unit testovi: kalkulacija kafe, razni omjeri i raspodjele, gratis, zabrana nedovoljne količine, prosjek, P&L, periodi plate, cashflow, polaganje, preklapanja, neraspoređeni izvori, računi dobavljača, prethodni testovi fiskalnih izvještaja i sortiranja. Potpun TypeScript/build i stvarno SQL knjiženje treba provjeriti u lokalnoj/testnoj instalaciji prije produkcije. Nema automatskih izmjena datoteka ili baze na korisnikovom računaru.
+
+## Dopuna 2.1 — korekcije novca (poslije instalacije 2.1)
+
+- Primijeni samo novi patch preko već instaliranog MONT 2.1, provjeri testove, TypeScript i build.
+- Jednokratno izvrši `supabase/10_FINANCE_CORRECTIONS.sql` kao jednu cjelinu, bez pokretanja starih migracija ili reseta. Ne mijenja postojeće iznose, smjene, lager ili obračune. Provjeri rezultat kroz `supabase/11_VERIFY_FINANCE_CORRECTIONS_READ_ONLY.sql`. Brojevi pokazuju postojeće zapise, a sve provjere pristupa i funkcije trebaju biti true. Nakon toga objavi na aktivnoj grani mont-manual-v2.
+- Finansije → Cash flow → Početno stanje novca → Uredi početno stanje. Datum i iznosi se mogu ispraviti uz razlog. Promjena datuma mijenja granicu novčanog obračuna; prethodni zapisi nisu obrisani.
+- Finansije → Cash flow → Kontrola stvarnog stanja novca: odaberi mjesec kontrole, zatim Uredi ili Storniraj. Storno ostavlja original vidljiv. Kontrola je samo poređenje i ne mijenja saldo, promet ili rashod.
+- Obje vrste korekcija, sa starim i novim podacima te razlogom, vide se u Istoriji izmjena (finance_correct_opening, finance_correct_count, finance_correct_void_count). Izmjene su samo za aktivnog administratora. Na zastarjeloj verziji zapisa izmjena se odbija; klikni Osvježi podatke i ponovi.
+- U testnoj bazi provjeri: ispravku sva tri računa, promjenu datuma, ispravku kontrole, storno kontrole, istoriju, odbijanje nevažećih iznosa i pokušaja radnice, te da se postojeći lager i promet ne mijenjaju.

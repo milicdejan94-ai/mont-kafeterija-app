@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pnl,payroll,ledger,cashflow,balancesAt,depositPeriod,invoices,cents} from '../lib/finance.ts';
+import {pnl,payroll,ledger,cashflow,balancesAt,depositPeriod,invoices,cents,revisionVersion} from '../lib/finance.ts';
 
 const data={
  shifts:[
@@ -73,4 +73,33 @@ test('početno stanje nije prihod; prethodne transakcije ne umanjuju početni sa
 });
 test('ne izmišljamo mjesečnu platu za mjesec prije početka evidencije',()=>{
  assert.equal(payroll(data,fin,'2026-11').find(x=>x.id==='a').earned,0);
+});
+
+test('korekcija početnog stanja preračunava saldo bez dodatnog prometa ili knjiženja',()=>{
+ const before=ledger(data,fin),corrected={...fin,opening:{...fin.opening,bar:35,storage:0,bank:150}};
+ assert.deepEqual(ledger(data,corrected),before);
+ assert.deepEqual(balancesAt(before,corrected.opening,'2026-12-31'),{bar:9500,storage:3000,bank:40000});
+ assert.deepEqual(pnl(data,corrected,'2026-12').total,pnl(data,fin,'2026-12').total);
+});
+test('izmjena datuma početnog stanja mijenja samo početnu granicu novčanog toka',()=>{
+ const corrected={...fin,opening:{...fin.opening,start_day:'2026-12-17'}};
+ const l=ledger(data,corrected);
+ assert.deepEqual(l,ledger(data,fin));
+ assert.equal(balancesAt(l,corrected.opening,'2026-12-16'),null);
+ const r=cashflow(l,corrected.opening,'2026-12-01','2026-12-31');
+ assert.equal(r.externalIn,15000);assert.equal(r.externalOut,6000);
+});
+test('izmjena i storno kontrole gotovine ne knjiže promet, trošak niti novčano kretanje',()=>{
+ const l=ledger(data,fin),p=pnl(data,fin,'2026-12').total;
+ const count={id:'count1',day:'2026-12-18',account:'bar',actual:99};
+ for(const c of [count,{...count,account:'bank',actual:500},{...count,voided_at:'2026-12-19'}]){
+  const revised={...fin,counts:[c]};
+  assert.deepEqual(ledger(data,revised),l);
+  assert.deepEqual(pnl(data,revised,'2026-12').total,p);
+ }
+});
+test('verzija korekcije čuva punu preciznost servera i originalni datum starih zapisa',()=>{
+ const created_at='2026-12-16T10:12:11.123456+00:00',updated_at='2026-12-18T12:12:11.345678+00:00';
+ assert.equal(revisionVersion({created_at,updated_at:null}),created_at);
+ assert.equal(revisionVersion({created_at,updated_at}),updated_at);
 });
