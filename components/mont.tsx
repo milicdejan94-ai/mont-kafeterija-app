@@ -3,6 +3,7 @@ import React,{useState,useEffect,useCallback} from 'react';
 import {useRouter} from 'next/navigation';
 import {supabase} from '@/lib/supabaseClient';
 import {validateManualFiscal,ManualFiscalRow} from '@/lib/fiscal';
+import {stockList,type StockOrder} from '@/lib/stock-sort';
 import {LayoutDashboard,Package,ClipboardList,CalendarDays,Users,Wallet,History,Settings,LogOut,Menu,ShoppingCart,FileText,AlertTriangle,Coffee,Warehouse} from 'lucide-react';
 type Row=Record<string,any>;
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Sarajevo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -17,7 +18,24 @@ function Btn({children,onClick,disabled=false,secondary=false}:{children:React.R
 function Panel({title,children,subtitle}:{title:string,children:React.ReactNode,subtitle?:string}){return <section className="panel"><h2>{title}</h2>{subtitle&&<p className="muted">{subtitle}</p>}{children}</section>}
 function Table({rows,cols}:{rows:Row[],cols:{key:string,label:string,render?:(r:Row)=>React.ReactNode}[]}){return <div className="tablewrap"><table><thead><tr>{cols.map(c=><th key={c.key}>{c.label}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.id||r.code||i}>{cols.map(c=><td key={c.key}>{c.render?c.render(r):String(r[c.key]??'—')}</td>)}</tr>)}</tbody></table>{!rows.length&&<p className="empty">Nema podataka.</p>}</div>}
 function ProductSelect({products,value,onChange}:{products:Row[],value:string,onChange:(v:string)=>void}){return <select value={value} onChange={e=>onChange(e.target.value)}><option value="">Odaberi artikal</option>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-function StockTable({rows,admin=false,products=[]}:{rows:Row[],admin?:boolean,products?:Row[]}){const [loc,setLoc]=useState('bar'),[q,setQ]=useState('');const list=rows.filter(r=>r.location===loc&&String(r.name).toLowerCase().includes(q.toLowerCase()));return <><div className="toolbar"><select value={loc} onChange={e=>setLoc(e.target.value)}><option value="bar">Šank</option><option value="storage">Magacin</option></select><input placeholder="Pretraži artikle" value={q} onChange={e=>setQ(e.target.value)}/>{admin&&<Btn secondary onClick={()=>download('lager-'+loc,list)}>Excel CSV</Btn>}</div><Table rows={list} cols={[{key:'name',label:'Artikal'},{key:'quantity',label:'Količina',render:r=><span className={Number(r.quantity)<0?'danger':''}>{num(r.quantity)} {r.unit}</span>},{key:'sale',label:'Prodajna cijena',render:r=>products.length?money(products.find(p=>p.id===r.product_id)?.sale_price):'—'},...(admin?[{key:'value',label:'Nabavna vrijednost',render:(r:Row)=>money(r.quantity*(products.find(p=>p.id===r.product_id)?.purchase_price||0))}]:[])]}/></>}
+function StockTable({rows,admin=false,products=[]}:{rows:Row[],admin?:boolean,products?:Row[]}){
+ const [loc,setLoc]=useState('bar'),[q,setQ]=useState('');
+ const [order,setOrder]=useState<StockOrder>('quantity-desc');
+ const list=stockList(rows,loc,q,order);
+ return <>
+  <div className="toolbar">
+   <select aria-label="Lager" value={loc} onChange={e=>setLoc(e.target.value)}><option value="bar">Šank</option><option value="storage">Magacin</option></select>
+   <input aria-label="Pretraži artikle" placeholder="Pretraži artikle" value={q} onChange={e=>setQ(e.target.value)}/>
+   <select aria-label="Sortiraj lager" value={order} onChange={e=>setOrder(e.target.value as StockOrder)}>
+    <option value="quantity-desc">Količina: najviše prvo ↓</option>
+    <option value="quantity-asc">Količina: najmanje prvo ↑</option>
+    <option value="name">Naziv: A–Ž</option>
+   </select>
+   {admin&&<Btn secondary onClick={()=>download('lager-'+loc,list)}>Excel CSV</Btn>}
+  </div>
+  <Table rows={list} cols={[{key:'name',label:'Artikal'},{key:'quantity',label:'Količina',render:r=><span className={Number(r.quantity)<0?'danger':''}>{num(r.quantity)} {r.unit}</span>},{key:'sale',label:'Prodajna cijena',render:r=>products.length?money(products.find(p=>p.id===r.product_id)?.sale_price):'—'},...(admin?[{key:'value',label:'Nabavna vrijednost',render:(r:Row)=>money(r.quantity*(products.find(p=>p.id===r.product_id)?.purchase_price||0))}]:[])]}/>
+ </>
+}
 const adminTabs=[['dashboard','Pregled',LayoutDashboard],['shifts','Promet i smjene',History],['stock','Lager',Package],['inventory','Popisne liste',ClipboardList],['products','Artikli i šifre',Coffee],['receipts','Nabavka',ShoppingCart],['schedule','Raspored',CalendarDays],['staff','Radnice i plate',Users],['finance','Finansije',Wallet],['audit','Istorija izmjena',Settings]] as const;
 const staffTabs=[['close','Zatvori smjenu',ClipboardList],['stock','Stanje lagera',Package],['schedule','Moj raspored',CalendarDays],['shifts','Moje smjene',History]] as const;
 export default function Mont({admin}:{admin:boolean}){
