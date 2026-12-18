@@ -27,7 +27,7 @@ export default function Home() {
         </div>
         <Card className="max-w-xl">
           <h2 className="mb-2 text-xl font-bold">Prijava u aplikaciju</h2>
-          <p className="mb-5 text-sm text-black/60">Admin vidi sve. Šanker vidi samo unos potrošnje, pregled prije zaključavanja i submit.</p>
+          <p className="mb-5 text-sm text-black/60">Interni portal za smjene, lager i raspored rada.</p>
           <Button onClick={() => router.push("/login")}>Otvori login</Button>
         </Card>
       </div>

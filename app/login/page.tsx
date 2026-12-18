@@ -24,6 +24,7 @@ export default function LoginPage() {
     }
     const { data: profile } = await supabase.from("profiles").select("role, active").eq("id", data.user.id).single();
     if (!profile?.active) {
+      await supabase.auth.signOut();
       setError("Korisnik nije aktivan.");
       setLoading(false);
       return;
